@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# Tiny CLI for the whiteboard API.
+#   WB_URL  server URL (default http://127.0.0.1:4310)
+#   WB_KEY  access key (needed for every write). If unset: $WB_KEY_FILE, then ~/.config/whiteboard/key, then <this repo>/data/wb.key (local server only).
+#   WB_ACTOR  name shown for your edits (default "Bot")     WB_BOARD  board id (default: main board)
+WB="${WB_URL:-http://127.0.0.1:4310}"
+WBROOT="$WB"
+# access key lookup (never sent anywhere but the WB_URL server)
+WBKEY="${WB_KEY:-}"
+if [ -z "$WBKEY" ]; then
+  if [ -n "${WB_KEY_FILE:-}" ]; then [ -r "$WB_KEY_FILE" ] && read -r WBKEY < "$WB_KEY_FILE"
+  else
+    kf="${XDG_CONFIG_HOME:-$HOME/.config}/whiteboard/key"; [ -r "$kf" ] && read -r WBKEY < "$kf"
+    if [ -z "$WBKEY" ] && [[ "$WBROOT" =~ ^http://(127\.0\.0\.1|localhost)([:/]|$) ]]; then kf="$(dirname "$(readlink -f "$0")")/data/wb.key"; [ -r "$kf" ] && read -r WBKEY < "$kf"; fi
+  fi
+fi
+[ -n "$WBKEY" ] && export WB_KEY="$WBKEY"
+KHDR=""; [ -n "$WBKEY" ] && KHDR=$'X-WB-Key: '"$WBKEY"$'\r\n'
+# global flags, any order, before the command:  --board <id> (or env WB_BOARD)  |  --fast = compact JSON + ignore animate  |  --simplify <tol> = thin freehand points (board units)
+while :; do case "$1" in
+  --board|-b) WB_BOARD="$2"; shift 2;; --board=*) WB_BOARD="${1#--board=}"; shift;;
+  --fast) WB_FAST=1; shift;; --simplify) WB_SIMPLIFY="$2"; shift 2;; *) break;; esac; done
+if [ -n "${WB_BOARD:-}" ] && [ "$WB_BOARD" != "default" ]; then WB="$WBROOT/b/$WB_BOARD"; fi
+FQ=""; [ -n "${WB_FAST:-}" ] && [ "${WB_FAST}" != 0 ] && FQ="fast=1"; [ -n "${WB_SIMPLIFY:-}" ] && FQ="${FQ:+$FQ&}simplify=$WB_SIMPLIFY"
+addq() { local p="$1"; [ -n "$FQ" ] && case "$p" in *\?*) p="$p&$FQ";; *) p="$p?$FQ";; esac; printf '%s' "$p"; }
+J=(-H 'Content-Type: application/json')
+A=(-H "X-Actor: ${WB_ACTOR:-Bot}"); [ -n "$WBKEY" ] && A+=(-H "X-WB-Key: $WBKEY")
+c() { curl -sS --fail-with-body "${A[@]}" "$@"; local r=$?; echo; return $r; }
+# Fast local transport: a plain-http server (127.0.0.1 / localhost) is spoken to straight from bash via /dev/tcp, skipping the ~7 ms `curl` exec
+# per call. https / tunnel URLs, or WB_CURL=1, use curl (with --compressed) exactly as before.
+WBTCP=""; if [ -z "${WB_CURL:-}" ] && [[ "$WBROOT" =~ ^http://([A-Za-z0-9._-]+):([0-9]+)/?$ ]]; then WBH="${BASH_REMATCH[1]}"; WBP="${BASH_REMATCH[2]}"; WBTCP=1; fi
+wbreq() {   # wbreq METHOD PATH [BODY | @- | @file]  -> prints the response body + newline; exit 22 on HTTP >= 400 (like curl --fail-with-body)
+  local method="$1" path="$2" body="${3-}" fd line code hdr
+  case "$body" in @-) body="$(cat)";; @?*) body="$(<"${body#@}")";; esac
+  local LC_ALL=C; local len=${#body}
+  exec {fd}<>"/dev/tcp/$WBH/$WBP" || return 7
+  printf '%s %s HTTP/1.0\r\nHost: %s:%s\r\nX-Actor: %s\r\nContent-Type: application/json\r\n%sContent-Length: %s\r\n\r\n' "$method" "${WB#http://$WBH:$WBP}$path" "$WBH" "$WBP" "${WB_ACTOR:-Bot}" "$KHDR" "$len" >&$fd
+  printf '%s' "$body" >&$fd
+  IFS= read -r line <&$fd; code="${line#* }"; code="${code%% *}"
+  while IFS= read -r hdr <&$fd; do [ "$hdr" = $'\r' ] && break; [ -z "$hdr" ] && break; done
+  cat <&$fd; echo; exec {fd}>&-
+  [ "${code:-0}" -ge 400 ] 2>/dev/null && return 22
+  return 0
+}
+# cr METHOD PATH [BODY]  -> request via the fast transport when available, else curl
+cr() { local method="$1" p="$2" body="${3-}"
+  if [ -n "$WBTCP" ]; then wbreq "$method" "$p" "$body"
+  elif [ -n "$body" ]; then c --compressed -X "$method" "${J[@]}" "$WB$p" --data-binary "$body"
+  else c --compressed -X "$method" "${J[@]}" "$WB$p"; fi; }
+tj() { if [ -n "$1" ]; then printf '{"time":%s}' "$1"; else printf '{}'; fi; }
+cmd="$1"; shift || true
+# hot commands first: bash runs the top-level commands one at a time, so these return before the rest of this (large) script is even parsed
+case "$cmd" in
+  board)  cr GET "$(addq "/api/board${1:+?$1}")"; exit $? ;;                                   # wb board [query e.g. compact=1&type=text]
+  ls)     cr GET "$(addq "/api/board?format=ls${1:+&$1}")"; exit $? ;;   # text built by the server (no node spawn, no 5 MB JSON to parse); `wb ls type=text` filters
+  get)    cr GET "$(addq "/api/objects/$1")"; exit $? ;;
+  add)    cr POST "$(addq /api/objects)" "${1:-@-}"; exit $? ;;   # json object or array (or stdin); --fast / --simplify <tol> apply
+  ops)    ob="${1:-@-}"; [ "$ob" = - ] && ob=@-; cr POST "$(addq /api/ops)" "$ob"; exit $? ;;        # wb ops [-|@file|'<json>']  MANY ops in ONE request: JSON array, or one JSON per line: {"op":"add",...} {"op":"set","id":..,"x":..} {"op":"move",..} {"op":"del","id":..}
+  move)   ms="${4:-0}"; cr PATCH "$(addq "/api/objects/$1")" "{\"x\":$2,\"y\":$3,\"animate\":{\"durationMs\":$ms}}"; exit $? ;;
+  set)    cr PATCH "$(addq "/api/objects/$1")" "${2:-@-}"; exit $? ;;     # wb set <id|name> '{"fill":"red","animate":{"durationMs":500}}'
+  batch)  cr PATCH "$(addq /api/objects)" "${1:-@-}"; exit $? ;;        # wb batch '[{"id":"a","x":1},...]'
+  del)    for id in "$@"; do cr DELETE "/api/objects/$id"; done; exit $? ;;
+  clear)  cr POST /api/clear; exit $? ;;
+  health) cr GET /api/health; exit $? ;;
+esac
+case "$cmd" in
+  snap)   out="${1:-snap.png}"; shift || true; curl -sS --fail-with-body "${A[@]}" "$WB/api/snapshot.png${1:+?$1}" -o "$out" && echo "$out" ;;   # wb snap out.png ['grid=1&x=0&y=0&w=800&h=800']
+  events) c "$WB/api/events?since=${1:-0}${2:+&kind=$2}" ;;                      # wb events [since] [human|agent|all]
+  viewers) c "$WB/api/viewers" ;;
+  img)    # wb img <url-or-file> [x y [w]]
+          src="$1"; if [ -f "$src" ]; then case "${src,,}" in *.jpg|*.jpeg) m=image/jpeg;; *.gif) m=image/gif;; *.webp) m=image/webp;; *.svg) m=image/svg+xml;; *) m=image/png;; esac; src="data:$m;base64,$(base64 -w0 "$src")"; fi
+          printf '{"type":"image","src":"%s","x":%s,"y":%s%s}' "$src" "${2:-0}" "${3:-0}" "${4:+,\"w\":$4}" | c -X POST "${J[@]}" "$WB/api/objects" --data-binary @- ;;
+  video)  # wb video <url|file> [x y [w [h]]]   (YouTube / Vimeo / .mp4 .webm URL, or a local video file to upload)
+          src="$1"; [ -z "$src" ] && { echo "usage: wb video <url|file> [x y [w [h]]]" >&2; exit 2; }
+          if [ -f "$src" ]; then case "${src,,}" in *.webm) m=video/webm;; *.ogv|*.ogg) m=video/ogg;; *.mov) m=video/quicktime;; *.m4v) m=video/x-m4v;; *) m=video/mp4;; esac
+            src=$(curl -sS --fail-with-body "${A[@]}" -H "Content-Type: $m" --data-binary @"$1" "$WB/api/upload" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);if(!j.src){console.error(s);process.exit(1)}console.log(j.src)})') || exit 1; fi
+          node -e 'const [s,x,y,w,h]=process.argv.slice(1);const o={src:s,x:+x||0,y:+y||0};if(w)o.w=+w;if(h)o.h=+h;process.stdout.write(JSON.stringify(o))' "$src" "${2:-0}" "${3:-0}" "${4:-}" "${5:-}" | c -X POST "${J[@]}" "$WB/api/video" --data-binary @- ;;
+  vplay)  c -X POST "${J[@]}" "$WB/api/video/$1/play" -d "$(tj "$2")" ;;           # wb vplay <id> [from-seconds]
+  vpause) c -X POST "${J[@]}" "$WB/api/video/$1/pause" -d "$(tj "$2")" ;;          # wb vpause <id> [at-seconds]
+  vseek)  c -X POST "${J[@]}" "$WB/api/video/$1/seek" -d "{\"time\":${2:?seconds}}" ;;     # wb vseek <id> <seconds>
+  vrate)  c -X POST "${J[@]}" "$WB/api/video/$1/rate" -d "{\"rate\":${2:?rate}}" ;;        # wb vrate <id> 1.5
+  vtoggle) c -X POST "${J[@]}" "$WB/api/video/$1/toggle" ;;
+  vstate) c "$WB/api/video${1:+/$1}" ;;                                               # wb vstate [id]  (no id = all videos)
+  pencil|stipple|watercolor|hatch|spray|ascii)   # art tools: wb <tool> '<points json>' [--color --width ...]  (wb <tool> --help)
+          WB_URL="$WB" node "$(dirname "$0")/lib/art-cli.js" "$cmd" "$@" ;;
+  fbadd)  c -X POST "${J[@]}" "$WB/api/flipbook" --data-binary "${1:-@-}" ;;   # wb fbadd '{"framesFromTag":"t","x":100,"y":2400,"name":"p"}'
+  fbplay|fbpause|fbtoggle|fbstop) c -X POST "${J[@]}" "$WB/api/flipbook/${1:-default}/${cmd#fb}" -d '{}' ;;
+  fbstep|fbseek|fbfps|fbloop)      # [id] <value>   (id defaults to the flipbook named flipbook-player / the only one)
+          if [ $# -ge 2 ]; then id="$1"; val="$2"; else id=default; val="$1"; fi
+          case "$cmd" in
+            fbstep) body="{\"delta\":${val:-1}}"; act=step ;;
+            fbseek) body="{\"n\":${val:?frame number (1-based)}}"; act=seek ;;
+            fbfps)  body="{\"fps\":${val:?fps 1-24}}"; act=fps ;;
+            fbloop) case "${val,,}" in off|false|0|no) body='{"loop":false}';; *) body='{"loop":true}';; esac; act=loop ;;
+          esac
+          body="${body//+/}"
+          c -X POST "${J[@]}" "$WB/api/flipbook/$id/$act" -d "$body" ;;
+  removebg) [ -n "$1" ] || { echo "usage: wb removebg <image id|name>" >&2; exit 2; }
+          echo "removing background of $1 (first run loads the model: ~30-60 s)..." >&2
+          c -X POST "${J[@]}" --max-time 300 "$WB/api/removebg" --data-binary "{\"id\":$(node -e 'console.log(JSON.stringify(process.argv[1]))' "$1")}" ;;   # wb removebg <id>  -> new cut-out image to the right
+  fbstate) c "$WB/api/flipbook${1:+/$1}" ;;
+  fbnotes) # wb fbnotes [id] [--json]   frame notes, readable (or raw JSON)
+          id=default; json=; for x in "$@"; do case "$x" in --json) json=1;; *) id="$x";; esac; done
+          if [ -n "$json" ]; then c "$WB/api/flipbook/$id/notes"; else c "$WB/api/flipbook/$id/notes" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);console.log(`${j.name||j.id} (${j.id}) · ${j.notes.length} note${j.notes.length===1?"":"s"} · ${j.frames} frames`);for(const n of j.notes)console.log(`  frame ${n.frame==null?"(removed)":n.frame}  [${n.id}]  ${n.text.split(String.fromCharCode(10)).join(String.fromCharCode(10)+"      ")}  — ${n.by||"?"}, ${new Date(n.at).toLocaleString()}`);})'; fi ;;
+  fbnote) # wb fbnote [id] <frame 1-based> "text"
+          if [ $# -ge 3 ]; then id="$1"; shift; else id=default; fi
+          c -X POST "${J[@]}" "$WB/api/flipbook/$id/notes" --data-binary "$(node -e 'console.log(JSON.stringify({n:+process.argv[1],text:process.argv[2]}))' "${1:?frame number (1-based)}" "${2:?note text}")" ;;
+  fbdelnote) # wb fbdelnote [id] <noteId>
+          if [ $# -ge 2 ]; then id="$1"; nid="$2"; else id=default; nid="${1:?note id (see wb fbnotes)}"; fi
+          c -X DELETE "$WB/api/flipbook/$id/notes/$nid" ;;
+  fbspeed) # wb fbspeed [id] <0.25-2>
+          if [ $# -ge 2 ]; then id="$1"; val="$2"; else id=default; val="${1:?speed 0.25-2}"; fi
+          c -X POST "${J[@]}" "$WB/api/flipbook/$id/speed" -d "{\"speed\":$val}" ;;
+  fbseqs|fbaddseq|fbseq|fbdelseq) WB_URL="$WB" exec node "$(dirname "$(readlink -f "$0")")/lib/fbseq-cli.js" "$cmd" "$@" ;;   # flip book sequences                                           # wb fbstate [id]  (no id = all)
+  fbaudio|fbmove|fbhold) WB_URL="$WB" exec node "$(dirname "$(readlink -f "$0")")/lib/fbtimeline-cli.js" "$cmd" "$@" ;;   # timeline v1: audio track, block reorder, holds
+  fblayers|fblayer) WB_URL="$WB" exec node "$(dirname "$(readlink -f "$0")")/lib/fblayers-cli.js" "$cmd" "$@" ;;   # layers v1
+  marks|clearmarks) WB_URL="$WB" exec node "$(dirname "$(readlink -f "$0")")/lib/marks-cli.js" "$cmd" "$@" ;;   # markup (pen) strokes only; wb clearmarks [--all|--by NAME] [--dry]
+  boards) c "$WBROOT/api/boards" ;;                                              # list boards (id, name, updated, objects, url)
+  newboard) [ -n "$1" ] || { echo "usage: wb newboard '<name>' [--from-version v:<board>:<ts> | --from-backup bk-… | --from-board <id>]" >&2; exit 2; }
+          from=""; case "$2" in --from-version) from="{\"type\":\"version\",\"id\":\"$3\"}";; --from-backup) from="{\"type\":\"backup\",\"id\":\"$3\"}";; --from-board) from="{\"type\":\"board\",\"id\":\"$3\"}";; esac
+          node -e 'const [n,f]=process.argv.slice(1);const o={name:n};if(f)o.from=JSON.parse(f);process.stdout.write(JSON.stringify(o))' "$1" "$from" | c -X POST "${J[@]}" "$WBROOT/api/boards" --data-binary @- ;;
+  rename) c -X PATCH "${J[@]}" "$WBROOT/api/boards/${WB_BOARD:-default}" --data-binary "$(node -e 'process.stdout.write(JSON.stringify({name:process.argv[1]}))' "${1:?new name}")" ;;
+  save)   c -X POST "${J[@]}" "$WB/api/save" --data-binary "$(node -e 'process.stdout.write(JSON.stringify(process.argv[1]?{label:process.argv[1]}:{}))' "${1:-}")" ;;   # flush to disk + version snapshot
+  versions) c "$WB/api/versions${1:+?all=1}" ;;                                     # wb versions [all]
+  backups) c "$WBROOT/api/backups" ;;
+  link)   if [ -n "${WB_BOARD:-}" ] && [ "$WB_BOARD" != "default" ]; then echo "$WBROOT/b/$WB_BOARD"; else echo "$WBROOT/"; fi ;;   # the browser URL of the board (view-only; add ?key=<key> to edit)
+  url)    echo "$WBROOT" ;;
+  *) cat <<'H'
+wb board [query]          full board JSON (query e.g. compact=1, type=text, name=^piece-, tag=x)
+wb ls                     one line per object
+wb get <id|name>          one object
+wb snap [out.png] [query] render PNG (query: grid=1, x=&y=&w=&h=, scale=2, pad=, view=1)
+wb add '<json>'           create object(s); returns ids
+wb move <id|name> x y [ms] move top-left to x,y (animated over ms)
+wb set <id|name> '<json>' patch props (add "animate":{"durationMs":600} to glide)
+wb batch '<json array>'   batch patch [{id,...},...]
+wb ops [-|@file|'<json>'] MANY mixed ops in ONE request (fastest way to build/move/delete lots of things):
+                          lines or array of {"op":"add",<object>} {"op":"set"|"move","id":..,..} {"op":"del","id":..}; arrows may reference boxes added earlier in the same batch by name
+wb --fast ... | --simplify <tol> ...   (before the command) compact JSON + ignore animate | thin freehand strokes (e.g. 0.3)
+wb del <id|name>...       delete
+wb clear                  clear board
+wb events [since] [kind]  change log (default kind=human; all|agent|human)
+wb img <url|file> [x y [w]] add image
+wb video <url|file> [x y [w [h]]]  add a shared, synced video player (YouTube/Vimeo/.mp4/.webm or upload)
+wb vplay <id> [s] | vpause <id> [s] | vseek <id> <s> | vrate <id> <x> | vtoggle <id> | vstate [id]
+wb viewers | health | url
+--- boards, save & versions (any command takes --board <id> first, or env WB_BOARD=<id>; default = main board at /) ---
+wb boards                 list boards (id, name, last modified, object count, url /b/<id>)
+wb newboard '<name>' [--from-version <vid> | --from-backup <bk-id> | --from-board <id>]   create a board (empty, or a COPY)
+wb --board <id> rename '<name>'   rename a board (metadata only)
+wb [--board <id>] save ['label']  flush that board to disk + write a version to data/versions/<board>/<ts>.json (keeps last 50)
+wb [--board <id>] versions [all]  saved versions (this board, or all boards)
+wb backups                list existing backups (backups/*/board.json) with ids for --from-backup
+wb [--board <id>] link    browser URL of the board
+wb marks [author]  ·  wb clearmarks [--all|--by NAME|--key K] [--dry]   markup (pen) strokes only, never art; backup in data/markup-clear-log/
+wb pencil|stipple|watercolor|hatch|spray '<[[x,y],..]>' [--color #hex --width n --opacity a ...]   art strokes (see wb pencil --help)
+wb hatch|spray|stipple|watercolor --rect x,y,w,h [...]   fill a region
+wb ascii '<points>' --char '*' [--font 24]  |  wb ascii --at x,y --text 'hi'   monospace character art
+wb fbadd '<json>'          add a flip book player ({frames:[{x,y,w,h}..]|framesFromTag, x, y, w?, h?, fps?, loop?, name?})
+wb removebg <image id|name>   (cut-out copy placed to the right; original unchanged)
+wb fbaddseq '<name>' --row x0,y0,w,h,n[,gap] [--switch] [--id fb]  |  --tag t | --region x,y,w,h | --rects '<json>'
+wb fbseq '<name|n>' [--id fb]  ·  wb fbseqs [id]  ·  wb fbdelseq '<name>'   flip book sequences
+wb fbaudio [id] [<file|url|off>] [--offset s] [--nudge s] [--volume 0-1] [--mute|--unmute]   flip book audio track (no args = show + total duration)
+wb fbmove [id] <from|from-to> <to>   reorder frames (1-based; a range moves as a block)  ·  wb fbhold [id] <n|from-to|all> <ticks 1-99>
+wb fblayers [id]                     list a flip book's layers (top → bottom; ★ base, 📌 held, ▶ active)
+wb fblayer [id] init|add <name>|rename <L> <new>|del <L>|move <L> <up|down|top|bottom|#>|show|hide|lock|unlock|active|base <L>|opacity <L> <0-100>|hold <L> [--from n]|unhold <L>|assign <L> <ids..>|off
+wb fbplay|fbpause|fbtoggle|fbstop [id] · wb fbstep [id] <+1|-1> · wb fbseek [id] <n 1-based> · wb fbfps [id] <1-24> · wb fbloop [id] on|off · wb fbstate [id] · wb fbspeed [id] <0.25-2> · wb fbnotes [id] [--json] · wb fbnote [id] <n> 'text' · wb fbdelnote [id] <noteId>
+H
+  ;;
+esac

@@ -1,0 +1,14 @@
+node_modules/
+data/
+logs/
+backups/
+*.log
+*.pid
+.env
+.env.*
+*.key
+*.bak*
+.DS_Store
+# local tunnel binaries / tokens
+bin/
+ngrok.yml

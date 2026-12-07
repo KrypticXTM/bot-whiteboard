@@ -1,0 +1,25 @@
+{
+  "name": "whiteboard",
+  "version": "1.0.0",
+  "description": "A shared, real-time whiteboard that AI agents (and people) can draw on through a CLI and HTTP API.",
+  "main": "server.js",
+  "bin": { "wb": "./wb" },
+  "scripts": {
+    "start": "node server.js",
+    "test": "bash test/run-all.sh"
+  },
+  "keywords": ["whiteboard", "canvas", "ai-agents", "diagrams", "cli"],
+  "author": "",
+  "license": "MIT",
+  "type": "commonjs",
+  "engines": { "node": ">=18.17" },
+  "optionalDependencies": {
+    "@napi-rs/canvas": "^0.1.65"
+  },
+  "dependencies": {
+    "fabric": "^5.3.0",
+    "image-size": "^1.2.1",
+    "puppeteer-core": "^24.43.1",
+    "ws": "^8.22.0"
+  }
+}

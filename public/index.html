@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Whiteboard</title>
+<link rel="stylesheet" href="/css/style.css">
+<script src="/vendor/fabric.min.js"></script>
+<script src="/js/shared.js"></script>
+<script src="/js/boards.js"></script>
+</head><body>
+<div id="topbar">
+  <div class="group" id="fileGroup">
+    <button id="fileBtn" title="File">File ▾</button>
+    <span id="boardName" title="Current board"></span>
+  </div>
+  <div class="group">
+    <button data-act="undo" title="Undo (Ctrl+Z)">↶</button>
+    <button data-act="redo" title="Redo (Ctrl+Shift+Z / Ctrl+Y)">↷</button>
+  </div>
+  <div class="group" id="styleCtl">
+    <label title="Stroke / text color">Stroke <input type="color" id="strokeColor" value="#222222"></label>
+    <label title="Fill color">Fill <input type="color" id="fillColor" value="#ffe08a"><input type="checkbox" id="fillOn" title="Fill on/off"></label>
+    <label title="Stroke width">W <input type="range" id="strokeWidth" min="1" max="40" value="3"><span id="swVal">3</span></label>
+    <label title="Font size">Font <input type="number" id="fontSize" min="6" max="400" value="28"></label>
+    <label title="Opacity">α <input type="range" id="opacity" min="5" max="100" value="100"></label>
+  </div>
+  <div class="group">
+    <button data-act="duplicate" title="Duplicate (Ctrl+D)">⧉</button>
+    <button data-act="delete" title="Delete (Del)">🗑</button>
+    <button data-act="front" title="Bring to front (])">⤒</button>
+    <button data-act="back" title="Send to back ([)">⤓</button>
+    <button data-act="lock" title="Lock / unlock (Ctrl+L)">🔒</button>
+  </div>
+  <div class="group">
+    <button data-act="imgFile" title="Upload image">🖼 File</button>
+    <button data-act="imgUrl" title="Add image by URL">🔗 URL</button>
+    <input type="file" id="fileInput" accept="image/*" multiple hidden>
+    <button data-act="videoUrl" title="Add a shared video – YouTube / Vimeo / .mp4 / .webm link, or upload a file (playback syncs for everyone)">🎬 Video</button>
+    <input type="file" id="videoFileInput" accept="video/*" hidden>
+    <button data-act="animate" id="animateBtn" title="Open Animation mode – for the selected flip book, else the most recently edited one on this board">🎬 Animate</button>
+  </div>
+  <div class="group">
+    <button data-act="zoomOut" title="Zoom out">−</button>
+    <button data-act="zoomReset" id="zoomLbl" title="Reset zoom to 100%">100%</button>
+    <button data-act="zoomIn" title="Zoom in">+</button>
+    <input type="range" id="zoomSlider" min="-2.996" max="2.996" step="0.01" value="0" title="Zoom (5% – 2000%) – keys: + / − / 0">
+    <button data-act="fit" title="Zoom to fit (Shift+1)">⤢ Fit</button>
+  </div>
+  <div class="group">
+    <button data-act="export" title="Export PNG">⬇ PNG</button>
+    <button data-act="clear" class="danger" title="Clear board">Clear</button>
+  </div>
+  <div class="spacer"></div>
+  <div id="presence" title="Who's here"></div>
+  <span id="conn" class="off" title="Connection">●</span>
+</div>
+<div id="toolbar">
+  <button data-tool="hybrid" title="Hybrid (G) – drag empty = pan · click/drag object = select/move · Shift+drag = box-select · Alt+drag = lasso · Alt+double-click = select connected drawing · click empty = deselect" class="on">✥</button>
+  <button data-tool="select" title="Select / move (V)">➚</button>
+  <button data-tool="lasso" title="Lasso select (S) – freehand loop; Shift adds · in Select/Hybrid hold Alt and drag to lasso">◌</button>
+  <button data-tool="hand" title="Pan (H, or hold Space, or middle-drag)">✋</button>
+  <button data-tool="pen" title="Pen (P)">✎</button>
+  <button data-tool="highlighter" title="Highlighter (M)">🖍</button>
+  <button data-tool="strokeEraser" title="Markup scissors (Shift+E) – cut / erase parts of pen markup strokes only; art is never touched">✂</button>
+  <button data-act="clearMarks" title="Clear marks – delete pen markup strokes (mine or all markup). Never deletes art. Ctrl+Z undoes">🧹</button>
+  <button data-act="toggleMarks" id="hideMarksBtn" title="Hide / show markup strokes (only on your screen)">👁</button>
+  <hr>
+  <button data-tool="rect" title="Rectangle (R)">▭</button>
+  <button data-tool="ellipse" title="Ellipse (O)">◯</button>
+  <button data-tool="line" title="Line (L)">╱</button>
+  <button data-tool="arrow" title="Arrow / connector (A) – start or end on a shape to attach">➝</button>
+  <button data-tool="text" title="Text (T)">T</button>
+  <hr>
+  <button data-tool="pencil" class="art" title="Pencil – grainy graphite; slower strokes draw heavier, ends taper">✏️</button>
+  <button data-tool="stipple" class="art" title="Stipple / pointillism – scatter dots while dragging (density + spread)">⁘</button>
+  <button data-tool="watercolor" class="art" title="Watercolor wash – soft translucent color that bleeds at the edges">🎨</button>
+  <button data-tool="hatch" class="art" title="Crosshatch – drag a band, or loop around an area, to fill it with diagonal hatching">▦</button>
+  <button data-tool="spray" class="art" title="Spray paint – airbrush particles (spread + density)">💨</button>
+  <button data-tool="ascii" class="art" title="ASCII – click to stamp a character, drag to paint with it, Shift+click to type text (monospace)">#</button>
+  <hr>
+  <button id="removeBgBtn" class="rbg" title="✂ Remove BG – select one image first; makes a cut-out copy to its right (original unchanged)" disabled>✂<small>BG</small></button>
+</div>
+<div id="artOpts" hidden></div>
+<div id="penPalette" title="Pen colour"></div>
+<div id="confirmBar" hidden></div>
+<div id="stage">
+  <canvas id="c"></canvas>
+  <div id="cursors"></div>
+</div>
+<div id="toast"></div>
+<div id="hint">✥ (G) empty=pan, object=move, Shift+drag=box-select, Alt+drag=lasso, Alt+dbl-click=connected drawing · ◌ Lasso (S) freehand loop (Shift adds) · Wheel/pinch=zoom · Space/middle/Shift+wheel=pan · +/−/0 · Dbl-click text to edit · Paste/drop images</div>
+<script src="/js/app.js"></script>
+<script src="/js/arttools.js"></script>
+<script src="/js/arttools-ui.js"></script>
+<script src="/js/flipbook-ui.js"></script>
+<script src="/js/animmode-ui.js"></script>
+<script src="/js/layers-ui.js"></script>
+<script src="/js/removebg-ui.js"></script>
+<script src="/js/filemenu.js"></script>
+<script src="/js/botview.js"></script>
+</body></html>
